@@ -10,21 +10,27 @@ import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import {
   DeleteObjectCommand,
+  GetBucketCorsCommand,
   GetObjectCommand,
   ListObjectsV2Command,
+  PutBucketCorsCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
+  buildAllowedCorsOrigins,
+  buildMeloraCorsRule,
   extractFileExtension,
+  isCorsRuleSatisfied,
   isValidB2Key,
   MAX_AUDIO_BYTES,
   MAX_IMAGE_BYTES,
   normalizeB2Endpoint,
   validateMediaUpload,
   type MediaKind,
+  type S3CorsRuleShape,
 } from '../src/utils/b2Validation';
 
 function resolveFirebaseProjectId(): string {
@@ -66,7 +72,7 @@ const ADMIN_EMAILS = new Set(
     .filter(Boolean),
 );
 
-function getB2Config() {
+export function getB2Config() {
   const keyId = process.env.B2_KEY_ID?.trim() || '';
   const applicationKey = process.env.B2_APPLICATION_KEY?.trim() || '';
   const bucketName = process.env.B2_BUCKET_NAME?.trim() || '';
@@ -104,7 +110,7 @@ function getB2Config() {
   };
 }
 
-function createB2Client(): S3Client | null {
+export function createB2Client(): S3Client | null {
   const cfg = getB2Config();
   if (!cfg.configured) return null;
   return new S3Client({
@@ -120,6 +126,172 @@ function createB2Client(): S3Client | null {
       secretAccessKey: cfg.applicationKey,
     },
   });
+}
+
+export function getAllowedOriginsForServer(): string[] {
+  return buildAllowedCorsOrigins({
+    appUrl: process.env.APP_URL,
+    extraOriginsEnv: process.env.ALLOWED_CORS_ORIGINS,
+    includeLocalDev: process.env.NODE_ENV !== 'production',
+  });
+}
+
+let verifiedCorsCacheKey = '';
+
+function isS3NotFoundOrNoCorsError(err: unknown): boolean {
+  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+  return (
+    e?.name === 'NoSuchCORSConfiguration' ||
+    e?.Code === 'NoSuchCORSConfiguration' ||
+    e?.$metadata?.httpStatusCode === 404
+  );
+}
+
+function isS3AccessDeniedError(err: unknown): boolean {
+  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+  return (
+    e?.name === 'AccessDenied' ||
+    e?.Code === 'AccessDenied' ||
+    e?.$metadata?.httpStatusCode === 403
+  );
+}
+
+export async function inspectB2Cors(
+  client: S3Client,
+  bucketName: string,
+  expectedOrigins: string[],
+): Promise<{
+  inSync: boolean;
+  permissionError: boolean;
+  expectedOrigins: string[];
+  currentOrigins: string[];
+  rules: S3CorsRuleShape[];
+  error?: string;
+}> {
+  try {
+    const res = await client.send(new GetBucketCorsCommand({ Bucket: bucketName }));
+    const rules = (res.CORSRules || []) as S3CorsRuleShape[];
+    const currentOrigins = Array.from(
+      new Set(rules.flatMap((r) => r.AllowedOrigins || []).filter(Boolean)),
+    );
+    const inSync = isCorsRuleSatisfied(rules, expectedOrigins);
+    return {
+      inSync,
+      permissionError: false,
+      expectedOrigins,
+      currentOrigins,
+      rules,
+    };
+  } catch (err) {
+    if (isS3NotFoundOrNoCorsError(err)) {
+      return {
+        inSync: false,
+        permissionError: false,
+        expectedOrigins,
+        currentOrigins: [],
+        rules: [],
+        error: 'No S3 CORS rules are configured on the B2 bucket yet.',
+      };
+    }
+    if (isS3AccessDeniedError(err)) {
+      return {
+        inSync: false,
+        permissionError: true,
+        expectedOrigins,
+        currentOrigins: [],
+        rules: [],
+        error:
+          'B2 Application Key lacks readBuckets/writeBuckets capability to inspect or update bucket CORS.',
+      };
+    }
+    const msg = err instanceof Error ? err.message : 'Unable to read Backblaze B2 CORS rules.';
+    return {
+      inSync: false,
+      permissionError: false,
+      expectedOrigins,
+      currentOrigins: [],
+      rules: [],
+      error: msg,
+    };
+  }
+}
+
+export async function applyB2Cors(
+  client: S3Client,
+  bucketName: string,
+  expectedOrigins: string[],
+  options?: { forceUpdate?: boolean },
+): Promise<{
+  ok: boolean;
+  inSync: boolean;
+  permissionError: boolean;
+  expectedOrigins: string[];
+  currentOrigins: string[];
+  error?: string;
+}> {
+  const cacheKey = `${bucketName}|${expectedOrigins.join(',')}`;
+  if (!options?.forceUpdate && verifiedCorsCacheKey === cacheKey) {
+    return {
+      ok: true,
+      inSync: true,
+      permissionError: false,
+      expectedOrigins,
+      currentOrigins: expectedOrigins,
+    };
+  }
+
+  const inspection = await inspectB2Cors(client, bucketName, expectedOrigins);
+  if (!options?.forceUpdate && inspection.inSync) {
+    verifiedCorsCacheKey = cacheKey;
+    return {
+      ok: true,
+      inSync: true,
+      permissionError: false,
+      expectedOrigins,
+      currentOrigins: inspection.currentOrigins,
+    };
+  }
+
+  try {
+    const rule = buildMeloraCorsRule(expectedOrigins);
+    await client.send(
+      new PutBucketCorsCommand({
+        Bucket: bucketName,
+        CORSConfiguration: {
+          CORSRules: [rule],
+        },
+      }),
+    );
+    verifiedCorsCacheKey = cacheKey;
+    return {
+      ok: true,
+      inSync: true,
+      permissionError: false,
+      expectedOrigins,
+      currentOrigins: rule.AllowedOrigins || expectedOrigins,
+    };
+  } catch (err) {
+    if (isS3AccessDeniedError(err)) {
+      return {
+        ok: false,
+        inSync: inspection.inSync,
+        permissionError: true,
+        expectedOrigins,
+        currentOrigins: inspection.currentOrigins,
+        error:
+          'Backblaze B2 key lacks writeBuckets capability to update S3 bucket CORS automatically. Enable writeBuckets on the key or apply the CORS rule in Backblaze B2.',
+      };
+    }
+    const msg = err instanceof Error ? err.message : 'Failed to apply Backblaze B2 CORS rules.';
+    return {
+      ok: false,
+      inSync: inspection.inSync,
+      permissionError: false,
+      expectedOrigins,
+      currentOrigins: inspection.currentOrigins,
+      error: msg,
+    };
+  }
 }
 
 interface AuthenticatedRequest extends Request {
@@ -201,14 +373,103 @@ export function createApiApp() {
     });
   });
 
-  app.get('/api/b2/status', verifyAuthMiddleware, verifyAdminMiddleware, (_req, res) => {
+  app.get('/api/b2/status', verifyAuthMiddleware, verifyAdminMiddleware, async (_req, res) => {
     const cfg = getB2Config();
+    const client = createB2Client();
+    const expectedOrigins = getAllowedOriginsForServer();
+
+    if (!cfg.configured || !client) {
+      res.json({
+        configured: false,
+        bucketName: null,
+        endpointHost: null,
+        region: null,
+        missingVars: cfg.missingVars,
+        corsInSync: false,
+        corsPermissionRequired: false,
+        corsError: null,
+        allowedOrigins: expectedOrigins,
+      });
+      return;
+    }
+
+    const corsInfo = await inspectB2Cors(client, cfg.bucketName, expectedOrigins);
     res.json({
-      configured: cfg.configured,
-      bucketName: cfg.configured ? cfg.bucketName : null,
-      endpointHost: cfg.configured ? cfg.endpointHost : null,
-      region: cfg.configured ? cfg.region : null,
+      configured: true,
+      bucketName: cfg.bucketName,
+      endpointHost: cfg.endpointHost,
+      region: cfg.region,
       missingVars: cfg.missingVars,
+      corsInSync: corsInfo.inSync,
+      corsPermissionRequired: corsInfo.permissionError,
+      corsError: corsInfo.error || null,
+      allowedOrigins: expectedOrigins,
+    });
+  });
+
+  app.get('/api/b2/cors', verifyAuthMiddleware, verifyAdminMiddleware, async (_req, res) => {
+    const cfg = getB2Config();
+    const client = createB2Client();
+    const expectedOrigins = getAllowedOriginsForServer();
+    if (!cfg.configured || !client) {
+      res.status(503).json({
+        configured: false,
+        inSync: false,
+        permissionError: false,
+        expectedOrigins,
+        currentOrigins: [],
+        error: 'Backblaze B2 is not configured on the server.',
+      });
+      return;
+    }
+    const inspection = await inspectB2Cors(client, cfg.bucketName, expectedOrigins);
+    res.json({
+      configured: true,
+      inSync: inspection.inSync,
+      permissionError: inspection.permissionError,
+      expectedOrigins: inspection.expectedOrigins,
+      currentOrigins: inspection.currentOrigins,
+      ...(inspection.error ? { error: inspection.error } : {}),
+    });
+  });
+
+  app.post('/api/b2/cors', verifyAuthMiddleware, verifyAdminMiddleware, async (_req, res) => {
+    const cfg = getB2Config();
+    const client = createB2Client();
+    const expectedOrigins = getAllowedOriginsForServer();
+    if (!cfg.configured || !client) {
+      res.status(503).json({
+        configured: false,
+        inSync: false,
+        permissionError: false,
+        expectedOrigins,
+        currentOrigins: [],
+        error: 'Backblaze B2 is not configured on the server.',
+      });
+      return;
+    }
+
+    const applied = await applyB2Cors(client, cfg.bucketName, expectedOrigins, {
+      forceUpdate: true,
+    });
+    if (!applied.ok) {
+      res.status(applied.permissionError ? 403 : 502).json({
+        configured: true,
+        inSync: applied.inSync,
+        permissionError: applied.permissionError,
+        expectedOrigins: applied.expectedOrigins,
+        currentOrigins: applied.currentOrigins,
+        error: applied.error || 'Failed to configure Backblaze B2 CORS rules.',
+      });
+      return;
+    }
+
+    res.json({
+      configured: true,
+      inSync: true,
+      permissionError: false,
+      expectedOrigins: applied.expectedOrigins,
+      currentOrigins: applied.currentOrigins,
     });
   });
 
@@ -304,6 +565,9 @@ export function createApiApp() {
       return;
     }
 
+    const expectedOrigins = getAllowedOriginsForServer();
+    const corsResult = await applyB2Cors(client, cfg.bucketName, expectedOrigins);
+
     const key = buildObjectKey(kind, fileName);
 
     try {
@@ -311,9 +575,11 @@ export function createApiApp() {
         Bucket: cfg.bucketName,
         Key: key,
         ContentType: validation.mimeType,
-        ContentLength: fileSizeBytes,
       });
-      const uploadUrl = await getSignedUrl(client, command, { expiresIn: 300 });
+      const uploadUrl = await getSignedUrl(client, command, {
+        expiresIn: 300,
+        unhoistableHeaders: new Set(['content-type']),
+      });
       const streamUrl = `/api/stream/${key}`;
       res.json({
         uploadUrl,
@@ -322,6 +588,8 @@ export function createApiApp() {
         streamUrl,
         mimeType: validation.mimeType,
         expiresIn: 300,
+        corsInSync: corsResult.inSync,
+        ...(corsResult.ok ? {} : { corsWarning: corsResult.error || 'B2 CORS sync incomplete.' }),
       });
     } catch (err) {
       console.error('B2 presign upload error:', err);

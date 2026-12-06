@@ -128,6 +128,19 @@ export interface B2Status {
   endpointHost: string | null;
   region: string | null;
   missingVars: string[];
+  corsInSync?: boolean;
+  corsPermissionRequired?: boolean;
+  corsError?: string | null;
+  allowedOrigins?: string[];
+}
+
+export interface B2CorsStatus {
+  configured: boolean;
+  inSync: boolean;
+  permissionError: boolean;
+  expectedOrigins: string[];
+  currentOrigins: string[];
+  error?: string;
 }
 
 export interface B2UsageStats {

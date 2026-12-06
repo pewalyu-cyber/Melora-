@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#08080a" />
+    <title>MELORA — Offline</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: radial-gradient(circle at top, #18181f 0%, #08080a 65%);
+        color: #f5f5f7;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      .card {
+        width: 100%;
+        max-width: 400px;
+        padding: 32px 28px;
+        border-radius: 24px;
+        background: rgba(20, 20, 24, 0.92);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        text-align: center;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+      }
+      .logo {
+        width: 76px;
+        height: 76px;
+        margin: 0 auto 20px;
+        border-radius: 18px;
+        display: block;
+        object-fit: cover;
+      }
+      .brand {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.22em;
+        color: #9898a2;
+        margin-bottom: 10px;
+      }
+      h1 {
+        font-size: 22px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        margin-bottom: 10px;
+      }
+      p {
+        font-size: 14px;
+        line-height: 1.55;
+        color: #a1a1aa;
+        margin-bottom: 24px;
+      }
+      button {
+        width: 100%;
+        height: 44px;
+        border: none;
+        border-radius: 14px;
+        background: #f5f5f7;
+        color: #08080a;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.15s ease;
+      }
+      button:hover {
+        background: #ffffff;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <img class="logo" src="/melora-logo.png" alt="MELORA" />
+      <div class="brand">MELORA · FEEL EVERY BEAT.</div>
+      <h1>You're currently offline</h1>
+      <p>
+        Reconnect to the internet to stream your library, sync favorites, and load audio tracks.
+      </p>
+      <button type="button" onclick="window.location.reload()">Try Again</button>
+    </main>
+  </body>
+</html>

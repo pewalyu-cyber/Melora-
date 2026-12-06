@@ -259,7 +259,7 @@ export function AdminDashboard() {
         } else {
           reject(
             new Error(
-              `Backblaze B2 rejected direct upload (HTTP ${xhr.status}). Check B2 bucket CORS and credentials.`,
+              `Backblaze B2 rejected direct upload (HTTP ${xhr.status}). Verify B2 bucket CORS rules, Application Key permissions, and system clock.`,
             ),
           );
         }
@@ -268,55 +268,6 @@ export function AdminDashboard() {
         reject(new Error('B2_CORS_OR_NETWORK'));
       };
       xhr.send(file);
-    });
-
-  const uploadViaServerStream = (
-    file: File,
-    kind: MediaKind,
-    idToken: string,
-    label: string,
-  ): Promise<{ key: string; url: string; sizeBytes: number; mimeType: string }> =>
-    new Promise((resolve, reject) => {
-      const formData = new FormData();
-      formData.append('kind', kind);
-      formData.append('file', file);
-
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', `/api/b2/upload?kind=${encodeURIComponent(kind)}`, true);
-      xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable) {
-          const percent = Math.min(100, Math.round((event.loaded / event.total) * 100));
-          setUploadProgress({
-            label,
-            percent,
-            loadedBytes: event.loaded,
-            totalBytes: event.total,
-          });
-        }
-      };
-      xhr.onload = () => {
-        let body: { key?: string; url?: string; sizeBytes?: number; mimeType?: string; error?: string } = {};
-        try {
-          body = JSON.parse(xhr.responseText || '{}');
-        } catch {
-          // ignore
-        }
-        if (xhr.status >= 200 && xhr.status < 300 && body.key && body.url) {
-          resolve({
-            key: body.key,
-            url: body.url,
-            sizeBytes: body.sizeBytes || file.size,
-            mimeType: body.mimeType || file.type,
-          });
-        } else {
-          reject(new Error(body.error || `Upload to Backblaze B2 failed (HTTP ${xhr.status}).`));
-        }
-      };
-      xhr.onerror = () => {
-        reject(new Error('Network error while uploading to Backblaze B2.'));
-      };
-      xhr.send(formData);
     });
 
   const uploadToB2 = async (
@@ -361,6 +312,8 @@ export function AdminDashboard() {
         key?: string;
         url?: string;
         mimeType?: string;
+        corsInSync?: boolean;
+        corsWarning?: string;
         error?: string;
       };
       if (!presignRes.ok || !presignBody.uploadUrl || !presignBody.key || !presignBody.url) {
@@ -382,17 +335,51 @@ export function AdminDashboard() {
         };
       } catch (putErr) {
         if (putErr instanceof Error && putErr.message === 'B2_CORS_OR_NETWORK') {
-          if (file.size <= 4 * 1024 * 1024) {
-            return await uploadViaServerStream(file, kind, idToken, label);
-          }
+          const origin =
+            typeof window !== 'undefined' ? window.location.origin : 'this website origin';
+          const reason = presignBody.corsWarning
+            ? ` Server CORS sync reported: ${presignBody.corsWarning}`
+            : ` Ensure Backblaze B2 S3 CORS allows PUT, GET, and HEAD with Content-Type for "${origin}".`;
           throw new Error(
-            'Direct upload to Backblaze B2 was blocked (likely bucket CORS). Add a CORS rule on your B2 bucket allowing PUT and GET from this origin.',
+            `Direct presigned PUT to Backblaze B2 was blocked by CORS or network policy from ${origin}.${reason}`,
           );
         }
         throw putErr;
       }
     } finally {
       setUploadProgress(null);
+    }
+  };
+
+  const handleSyncB2Cors = async () => {
+    setBusy(true);
+    setStatusMessage(null);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/b2/cors', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        inSync?: boolean;
+        expectedOrigins?: string[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(body.error || 'Failed to apply Backblaze B2 CORS rules.');
+      }
+      await loadAdminMetrics();
+      setStatusMessage({
+        type: 'ok',
+        text: `Backblaze B2 S3 CORS rules verified for: ${(body.expectedOrigins || []).join(', ')}`,
+      });
+    } catch (err) {
+      setStatusMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to configure Backblaze B2 CORS.',
+      });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -1112,12 +1099,46 @@ export function AdminDashboard() {
                 </div>
               </div>
             ) : (
-              <p className="text-xs text-[#9898a2]">
-                Backblaze B2 private storage active
-                {b2Status?.region ? ` (${b2Status.region})` : ''} with short-lived presigned URLs
-                and HTTP Range streaming at{' '}
-                <span className="font-mono-nums text-[#d4d4d8]">/api/stream/*</span>.
-              </p>
+              <div className="space-y-3">
+                <p className="text-xs text-[#9898a2]">
+                  Backblaze B2 private storage active
+                  {b2Status?.region ? ` (${b2Status.region})` : ''} with short-lived presigned URLs
+                  and HTTP Range streaming at{' '}
+                  <span className="font-mono-nums text-[#d4d4d8]">/api/stream/*</span>.
+                </p>
+                {b2Status && (
+                  <div className="rounded-xl bg-[#08080a] border border-white/[0.07] p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="text-[#d4d4d8] font-medium">S3 Bucket CORS:</span>
+                        <span
+                          className={
+                            b2Status.corsInSync ? 'text-emerald-400 font-medium' : 'text-amber-300 font-medium'
+                          }
+                        >
+                          {b2Status.corsInSync ? 'Verified & Active' : 'Needs Configuration'}
+                        </span>
+                      </div>
+                      {b2Status.allowedOrigins && b2Status.allowedOrigins.length > 0 && (
+                        <div className="text-[11px] font-mono-nums text-[#9898a2] break-all">
+                          Allowed origins: {b2Status.allowedOrigins.join(', ')}
+                        </div>
+                      )}
+                      {b2Status.corsError && !b2Status.corsInSync && (
+                        <div className="text-[11px] text-amber-300/90">{b2Status.corsError}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleSyncB2Cors()}
+                      className="px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-[#f5f5f7] disabled:opacity-50 transition-colors shrink-0"
+                    >
+                      Verify / Apply B2 CORS
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
           </div>
 

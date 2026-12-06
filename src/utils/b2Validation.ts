@@ -137,3 +137,146 @@ export function extractB2KeyFromStreamUrl(urlOrKey?: string): string | null {
   }
   return null;
 }
+
+export const DEFAULT_ALLOWED_ORIGINS = [
+  'https://meloraa.vercel.app',
+  'https://ais-dev-ghxnt6uf2kdufqrgqcodq3-549096429103.asia-east1.run.app',
+  'https://ais-pre-ghxnt6uf2kdufqrgqcodq3-549096429103.asia-east1.run.app',
+];
+
+export const REQUIRED_B2_CORS_METHODS = ['PUT', 'GET', 'HEAD'] as const;
+export const REQUIRED_B2_ALLOWED_HEADERS = [
+  'content-type',
+  'content-length',
+  'range',
+  'if-range',
+  'authorization',
+  'cache-control',
+  'x-amz-date',
+  'x-amz-content-sha256',
+  'x-amz-security-token',
+  'x-amz-user-agent',
+] as const;
+
+export const REQUIRED_B2_EXPOSE_HEADERS = [
+  'ETag',
+  'Content-Length',
+  'Content-Range',
+  'Accept-Ranges',
+  'Content-Type',
+  'x-amz-request-id',
+] as const;
+
+export function parseStrictOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '*' || trimmed.includes('*')) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1') {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function buildAllowedCorsOrigins(options?: {
+  appUrl?: string;
+  extraOriginsEnv?: string;
+  includeLocalDev?: boolean;
+}): string[] {
+  const originSet = new Set<string>(DEFAULT_ALLOWED_ORIGINS);
+
+  if (options?.appUrl) {
+    const appOrigin = parseStrictOrigin(options.appUrl);
+    if (appOrigin) {
+      originSet.add(appOrigin);
+      if (appOrigin.includes('://ais-dev-')) {
+        originSet.add(appOrigin.replace('://ais-dev-', '://ais-pre-'));
+      }
+    }
+  }
+
+  if (options?.extraOriginsEnv) {
+    for (const part of options.extraOriginsEnv.split(',')) {
+      const origin = parseStrictOrigin(part);
+      if (origin) originSet.add(origin);
+    }
+  }
+
+  if (options?.includeLocalDev) {
+    originSet.add('http://localhost:3000');
+  }
+
+  return Array.from(originSet);
+}
+
+export interface S3CorsRuleShape {
+  ID?: string;
+  AllowedOrigins?: string[];
+  AllowedMethods?: string[];
+  AllowedHeaders?: string[];
+  ExposeHeaders?: string[];
+  MaxAgeSeconds?: number;
+}
+
+export interface StrictS3CorsRule {
+  ID: string;
+  AllowedOrigins: string[];
+  AllowedMethods: string[];
+  AllowedHeaders: string[];
+  ExposeHeaders: string[];
+  MaxAgeSeconds: number;
+}
+
+export function buildMeloraCorsRule(allowedOrigins: string[]): StrictS3CorsRule {
+  const sanitizedOrigins = allowedOrigins
+    .map(parseStrictOrigin)
+    .filter((o): o is string => Boolean(o));
+
+  if (sanitizedOrigins.length === 0) {
+    throw new Error('At least one valid non-wildcard HTTPS origin is required for B2 CORS.');
+  }
+
+  return {
+    ID: 'MeloraDirectUploadAndAudioStream',
+    AllowedOrigins: Array.from(new Set(sanitizedOrigins)),
+    AllowedMethods: [...REQUIRED_B2_CORS_METHODS],
+    AllowedHeaders: [...REQUIRED_B2_ALLOWED_HEADERS],
+    ExposeHeaders: [...REQUIRED_B2_EXPOSE_HEADERS],
+    MaxAgeSeconds: 3600,
+  };
+}
+
+export function isCorsRuleSatisfied(
+  rules: S3CorsRuleShape[] | undefined,
+  requiredOrigins: string[],
+): boolean {
+  if (!rules || rules.length === 0) return false;
+  return rules.some((rule) => {
+    const ruleOrigins = new Set((rule.AllowedOrigins || []).map((o) => o.trim()));
+    if (ruleOrigins.has('*')) return false;
+
+    const hasAllOrigins = requiredOrigins.every((origin) => ruleOrigins.has(origin));
+    if (!hasAllOrigins) return false;
+
+    const methods = new Set((rule.AllowedMethods || []).map((m) => m.toUpperCase()));
+    const hasMethods = REQUIRED_B2_CORS_METHODS.every((m) => methods.has(m));
+    if (!hasMethods) return false;
+
+    const allowedHeaders = new Set((rule.AllowedHeaders || []).map((h) => h.toLowerCase()));
+    const hasContentTypeAndRange =
+      allowedHeaders.has('*') ||
+      (allowedHeaders.has('content-type') && allowedHeaders.has('range'));
+    if (!hasContentTypeAndRange) return false;
+
+    const exposeHeaders = new Set((rule.ExposeHeaders || []).map((h) => h.toLowerCase()));
+    const hasExpose =
+      exposeHeaders.has('etag') &&
+      exposeHeaders.has('content-range') &&
+      exposeHeaders.has('accept-ranges') &&
+      exposeHeaders.has('content-length');
+    return hasExpose;
+  });
+}

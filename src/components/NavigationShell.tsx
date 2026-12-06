@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { NavSection } from '../types/music';
+import { OfflineIndicator } from './OfflineIndicator';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface NavigationShellProps {
   activeSection: NavSection;
@@ -50,17 +52,11 @@ const MOBILE_TABS: { id: NavSection; label: string; icon: React.ComponentType<{ 
 function MeloraMark() {
   return (
     <div className="flex items-center gap-3">
-      <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#f5f5f7] via-[#d4d4d8] to-[#71717a] flex items-center justify-center shadow-sm shrink-0">
-        <svg viewBox="0 0 24 24" className="w-5 h-5 text-[#08080a]" fill="none" aria-hidden="true">
-          <path
-            d="M4 17V7l4.5 5.5L13 7v10M17.5 14.5v-5M20 16V8"
-            stroke="currentColor"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      </div>
+      <img
+        src="/melora-logo.png"
+        alt="MELORA"
+        className="w-10 h-10 rounded-xl object-cover shrink-0"
+      />
       <div>
         <div className="font-display text-base font-bold tracking-[0.16em] text-[#f5f5f7] leading-none">
           MELORA
@@ -171,6 +167,7 @@ export function NavigationShell({
 
         {/* Desktop Account Footer */}
         <div className="p-4 border-t border-white/[0.07] space-y-2">
+          <PWAInstallButton variant="sidebar" />
           {authError && (
             <div className="text-[11px] text-red-300 bg-red-500/10 border border-red-500/20 rounded-xl px-2.5 py-2">
               {authError}
@@ -228,15 +225,20 @@ export function NavigationShell({
         {/* Mobile Compact Top Header */}
         <header className="md:hidden flex items-center justify-between px-4 h-14 bg-[#0b0b0e]/95 backdrop-blur-xl border-b border-white/[0.07] shrink-0 z-20">
           <MeloraMark />
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(true)}
-            aria-label="Open navigation menu"
-            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-white/[0.06] text-[#f5f5f7]"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <PWAInstallButton variant="compact" />
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation menu"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-white/[0.06] text-[#f5f5f7]"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+          </div>
         </header>
+
+        <OfflineIndicator />
 
         <main className="flex-1 overflow-y-auto melora-scroll px-4 sm:px-8 lg:px-10 py-6 sm:py-8 pb-36 md:pb-12">
           <div className="max-w-7xl mx-auto">{children}</div>
@@ -328,7 +330,11 @@ export function NavigationShell({
               )}
             </div>
 
-            <div className="pt-4 border-t border-white/[0.07]">
+            <div className="pt-4 border-t border-white/[0.07] space-y-2">
+              <PWAInstallButton
+                variant="drawer"
+                onAfterAction={() => setMobileMenuOpen(false)}
+              />
               {user ? (
                 <button
                   type="button"
