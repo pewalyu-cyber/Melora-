@@ -1,0 +1,250 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Publicly non-sensitive user profile attributes for display and listening metrics.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "totalPlays": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "totalPlays", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private PII user profile data isolated from public reads.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 320 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Registry of verified administrator UIDs.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 320 },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "Artist": {
+      "title": "Artist",
+      "description": "Musical artist profile in the MELORA catalog.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "bio": { "type": "string", "maxLength": 4000 },
+        "imageUrl": { "type": "string", "maxLength": 1500 },
+        "imageKey": { "type": "string", "maxLength": 512 },
+        "genre": { "type": "string", "maxLength": 80 },
+        "featured": { "type": "boolean" },
+        "followersCount": { "type": "number" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "featured", "followersCount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Album": {
+      "title": "Album",
+      "description": "Album, EP, or Single release in the MELORA catalog.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "artistId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "artistName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "releaseType": { "type": "string", "enum": ["album", "single", "ep"] },
+        "releaseDate": { "type": "string", "maxLength": 32 },
+        "coverUrl": { "type": "string", "maxLength": 1500 },
+        "coverKey": { "type": "string", "maxLength": 512 },
+        "genre": { "type": "string", "maxLength": 80 },
+        "featured": { "type": "boolean" },
+        "totalDuration": { "type": "number" },
+        "trackCount": { "type": "number" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "artistId", "artistName", "releaseType", "featured", "totalDuration", "trackCount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Song": {
+      "title": "Song",
+      "description": "Audio track stored in Cloudflare R2 with metadata indexed in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "artistId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "artistName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "albumId": { "type": "string", "maxLength": 128 },
+        "albumTitle": { "type": "string", "maxLength": 200 },
+        "duration": { "type": "number" },
+        "audioKey": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "audioUrl": { "type": "string", "maxLength": 1500 },
+        "coverUrl": { "type": "string", "maxLength": 1500 },
+        "coverKey": { "type": "string", "maxLength": 512 },
+        "genre": { "type": "string", "maxLength": 80 },
+        "releaseDate": { "type": "string", "maxLength": 32 },
+        "trackNumber": { "type": "number" },
+        "lyricsText": { "type": "string", "maxLength": 25000 },
+        "featured": { "type": "boolean" },
+        "trending": { "type": "boolean" },
+        "playCount": { "type": "number" },
+        "fileSizeBytes": { "type": "number" },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "artistId", "artistName", "duration", "audioKey", "featured", "trending", "playCount", "fileSizeBytes", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "User-curated or official MELORA editorial playlist.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "coverUrl": { "type": "string", "maxLength": 1500 },
+        "coverKey": { "type": "string", "maxLength": 512 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "isOfficial": { "type": "boolean" },
+        "isRecommended": { "type": "boolean" },
+        "isPublic": { "type": "boolean" },
+        "songIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "ownerId", "ownerName", "isOfficial", "isRecommended", "isPublic", "songIds", "createdAt", "updatedAt"]
+    },
+    "HomepageConfig": {
+      "title": "HomepageConfig",
+      "description": "Admin-managed homepage curation configuration.",
+      "type": "object",
+      "properties": {
+        "heroTitle": { "type": "string", "maxLength": 160 },
+        "heroSubtitle": { "type": "string", "maxLength": 400 },
+        "heroFeaturedSongId": { "type": "string", "maxLength": 128 },
+        "featuredSongIds": { "type": "array" },
+        "featuredArtistIds": { "type": "array" },
+        "recommendedPlaylistIds": { "type": "array" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["heroTitle", "heroSubtitle", "featuredSongIds", "featuredArtistIds", "recommendedPlaylistIds", "updatedBy", "updatedAt"]
+    },
+    "UserFavorite": {
+      "title": "UserFavorite",
+      "description": "Favorited song reference inside a user's personal library.",
+      "type": "object",
+      "properties": {
+        "songId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["songId", "userId", "addedAt"]
+    },
+    "UserSavedAlbum": {
+      "title": "UserSavedAlbum",
+      "description": "Saved album reference inside a user's personal library.",
+      "type": "object",
+      "properties": {
+        "albumId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["albumId", "userId", "addedAt"]
+    },
+    "UserFollowedArtist": {
+      "title": "UserFollowedArtist",
+      "description": "Followed artist reference inside a user's personal library.",
+      "type": "object",
+      "properties": {
+        "artistId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["artistId", "userId", "addedAt"]
+    },
+    "UserHistory": {
+      "title": "UserHistory",
+      "description": "Listening history entry for recently played tracking.",
+      "type": "object",
+      "properties": {
+        "songId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "artistName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "coverUrl": { "type": "string", "maxLength": 1500 },
+        "duration": { "type": "number" },
+        "playedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["songId", "userId", "title", "artistName", "duration", "playedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Non-PII user display metadata and play count."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Isolated PII document storing user email."
+    },
+    "/users/{userId}/favorites/{songId}": {
+      "schema": { "$ref": "#/entities/UserFavorite" },
+      "description": "Songs favorited by the user."
+    },
+    "/users/{userId}/savedAlbums/{albumId}": {
+      "schema": { "$ref": "#/entities/UserSavedAlbum" },
+      "description": "Albums saved to the user's library."
+    },
+    "/users/{userId}/followedArtists/{artistId}": {
+      "schema": { "$ref": "#/entities/UserFollowedArtist" },
+      "description": "Artists followed by the user."
+    },
+    "/users/{userId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/UserHistory" },
+      "description": "Chronological playback history for the user."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Authoritative admin role registry."
+    },
+    "/artists/{artistId}": {
+      "schema": { "$ref": "#/entities/Artist" },
+      "description": "Catalog artists."
+    },
+    "/albums/{albumId}": {
+      "schema": { "$ref": "#/entities/Album" },
+      "description": "Catalog albums, EPs, and singles."
+    },
+    "/songs/{songId}": {
+      "schema": { "$ref": "#/entities/Song" },
+      "description": "Catalog songs pointing to Cloudflare R2 audio keys."
+    },
+    "/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "User and editorial playlists."
+    },
+    "/config/{docId}": {
+      "schema": { "$ref": "#/entities/HomepageConfig" },
+      "description": "Global curated homepage sections and banner config."
+    }
+  }
+}

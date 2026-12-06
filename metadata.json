@@ -1,6 +1,8 @@
 {
-  "name": "",
-  "description": "",
+  "name": "MELORA",
+  "description": "MELORA — Feel Every Beat. A complete dark-luxury music streaming platform with persistent playback, queue, lyrics, library, and admin studio.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }
