@@ -839,94 +839,19 @@ export function createApiApp() {
     // On Vercel serverless functions (4.5 MB response limit) or when redirect=1 is requested,
     // redirect to a short-lived presigned GetObject URL so the browser streams HTTP Range bytes
     // directly from Backblaze B2 without buffering through the serverless function.
-    if (process.env.VERCEL === '1' || req.query.redirect === '1') {
-      try {
-        const command = new GetObjectCommand({
-          Bucket: cfg.bucketName,
-          Key: key,
-        });
-        const signedUrl = await getSignedUrl(client, command, { expiresIn: 300 });
-        res.setHeader('Cache-Control', 'private, max-age=120');
-        res.redirect(302, signedUrl);
-        return;
-      } catch (err) {
-        console.error('B2 signed redirect error:', err);
-        res.status(502).json({ error: 'Failed to create Backblaze B2 stream redirect.' });
-        return;
-      }
-    }
-
-    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
-
     try {
       const command = new GetObjectCommand({
         Bucket: cfg.bucketName,
         Key: key,
-        ...(rangeHeader ? { Range: rangeHeader } : {}),
       });
-      const b2Res = await client.send(command);
-
-      if (b2Res.ContentType) {
-        res.setHeader('Content-Type', b2Res.ContentType);
-      }
-      if (typeof b2Res.ContentLength === 'number') {
-        res.setHeader('Content-Length', String(b2Res.ContentLength));
-      }
-      if (b2Res.ContentRange) {
-        res.setHeader('Content-Range', b2Res.ContentRange);
-      }
-      res.setHeader('Accept-Ranges', b2Res.AcceptRanges || 'bytes');
-      res.setHeader('Cache-Control', 'private, max-age=300');
-
-      const status = rangeHeader && b2Res.ContentRange ? 206 : 200;
-      res.status(status);
-
-      let nodeStream: Readable | null = null;
-      if (b2Res.Body instanceof Readable) {
-        nodeStream = b2Res.Body;
-      } else if (
-        b2Res.Body &&
-        typeof (b2Res.Body as { transformToWebStream?: () => unknown }).transformToWebStream ===
-          'function'
-      ) {
-        const webStream = (
-          b2Res.Body as { transformToWebStream: () => NodeWebReadableStream }
-        ).transformToWebStream();
-        nodeStream = Readable.fromWeb(webStream);
-      }
-
-      if (!nodeStream) {
-        res.status(404).end();
-        return;
-      }
-
-      const cleanup = () => {
-        if (nodeStream && !nodeStream.destroyed) {
-          nodeStream.destroy();
-        }
-      };
-
-      res.on('close', cleanup);
-      nodeStream.on('error', (streamErr) => {
-        console.error('B2 stream pipe error:', streamErr);
-        cleanup();
-        if (!res.headersSent) {
-          res.status(502).end();
-        } else {
-          res.end();
-        }
-      });
-
-      nodeStream.pipe(res);
-    } catch (err: unknown) {
-      const statusCode = (err as { $metadata?: { httpStatusCode?: number } })?.$metadata
-        ?.httpStatusCode;
-      if (statusCode === 404 || statusCode === 416) {
-        res.status(statusCode).json({ error: 'Media object not found or invalid range.' });
-        return;
-      }
-      console.error('B2 stream error:', err);
-      res.status(502).json({ error: 'Failed to stream media from Backblaze B2.' });
+      const signedUrl = await getSignedUrl(client, command, { expiresIn: 900 });
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.redirect(302, signedUrl);
+      return;
+    } catch (err) {
+      console.error('B2 signed redirect error:', err);
+      res.status(502).json({ error: 'Failed to create Backblaze B2 stream redirect.' });
+      return;
     }
   });
 

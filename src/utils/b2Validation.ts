@@ -132,8 +132,21 @@ export function extractB2KeyFromStreamUrl(urlOrKey?: string): string | null {
   const trimmed = urlOrKey.trim();
   if (isValidB2Key(trimmed)) return trimmed;
   if (trimmed.startsWith('/api/stream/')) {
-    const candidate = trimmed.slice('/api/stream/'.length).split('?')[0];
+    const candidate = decodeURIComponent(trimmed.slice('/api/stream/'.length).split('?')[0]);
     return isValidB2Key(candidate) ? candidate : null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const pathParts = parsed.pathname.split('/').filter(Boolean);
+    // Handle S3 endpoint URL: e.g. https://s3.us-west-004.backblazeb2.com/bucket/melora/audio/...
+    // or virtual-hosted style /bucket/melora/... or path style /melora/...
+    const meloraIdx = pathParts.indexOf('melora');
+    if (meloraIdx >= 0) {
+      const candidate = pathParts.slice(meloraIdx).join('/');
+      return isValidB2Key(candidate) ? candidate : null;
+    }
+  } catch {
+    // not a valid URL
   }
   return null;
 }

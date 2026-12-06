@@ -205,21 +205,15 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
             if (payload.url) {
               src = payload.url;
             }
-          } else if (res.status === 503) {
-            const payload = (await res.json().catch(() => null)) as { error?: string } | null;
-            throw new Error(payload?.error || 'Backblaze B2 storage is not configured.');
+          } else {
+            // Fall back to server stream proxy endpoint /api/stream/<key> which handles range streaming and signed redirect
+            src = `/api/stream/${b2Key}`;
           }
         } catch (err) {
           if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) {
             return;
           }
-          if (err instanceof Error && err.message.includes('Backblaze B2')) {
-            setIsPlaying(false);
-            setIsBuffering(false);
-            setAudioError(err.message);
-            return;
-          }
-          // Fall back to /api/stream/<key> if presign-read request failed transiently
+          src = `/api/stream/${b2Key}`;
         }
       }
 
@@ -238,6 +232,18 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           setIsPlaying(false);
           setIsBuffering(false);
           if (err instanceof Error && err.name !== 'AbortError') {
+            // Try fallback URL directly if stream proxy failed
+            if (currentSong.audioUrl && currentSong.audioUrl.startsWith('http') && currentSong.audioUrl !== src) {
+              audio.src = currentSong.audioUrl;
+              audio.load();
+              try {
+                await audio.play();
+                setIsPlaying(true);
+                return;
+              } catch {
+                // fall through to error
+              }
+            }
             setAudioError('Playback unavailable until audio file is reachable from storage.');
           }
         }
