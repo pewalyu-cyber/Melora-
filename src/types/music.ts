@@ -122,14 +122,15 @@ export interface UserPublicProfile {
   totalPlays: number;
 }
 
-export interface R2Status {
+export interface B2Status {
   configured: boolean;
   bucketName: string | null;
-  hasPublicUrl: boolean;
+  endpointHost: string | null;
+  region: string | null;
   missingVars: string[];
 }
 
-export interface R2UsageStats {
+export interface B2UsageStats {
   configured: boolean;
   totalObjects: number;
   totalBytes: number;

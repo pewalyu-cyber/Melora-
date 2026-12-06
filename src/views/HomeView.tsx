@@ -315,7 +315,7 @@ export function HomeView({ onNavigateSection, onNavigateDetail }: HomeViewProps)
           </h3>
           <p className="text-sm text-[#9898a2] max-w-lg mx-auto">
             No songs, artists, or albums have been published yet. Administrators can upload audio
-            tracks to Cloudflare R2 and publish artist/album metadata directly from the Admin
+            tracks to Backblaze B2 and publish artist/album metadata directly from the Admin
             Dashboard.
           </p>
           <div className="pt-2 flex flex-wrap justify-center gap-3">

@@ -36,16 +36,24 @@ import {
 import type {
   Album,
   Artist,
+  B2Status,
+  B2UsageStats,
   Playlist,
-  R2Status,
-  R2UsageStats,
   ReleaseType,
   Song,
 } from '../types/music';
 import { formatBytes, formatDuration, sanitizeId } from '../utils/formatters';
+import { validateMediaUpload, type MediaKind } from '../utils/b2Validation';
 import { ArtworkTile } from '../components/ArtworkTile';
 
 type AdminTab = 'overview' | 'songs' | 'artists' | 'albums' | 'playlists' | 'homepage';
+
+interface UploadProgressState {
+  label: string;
+  percent: number;
+  loadedBytes: number;
+  totalBytes: number;
+}
 
 async function detectAudioDuration(file: File): Promise<number> {
   return new Promise((resolve) => {
@@ -71,12 +79,13 @@ export function AdminDashboard() {
     useCatalog();
 
   const [tab, setTab] = useState<AdminTab>('overview');
-  const [r2Status, setR2Status] = useState<R2Status | null>(null);
-  const [r2Usage, setR2Usage] = useState<R2UsageStats | null>(null);
+  const [b2Status, setB2Status] = useState<B2Status | null>(null);
+  const [b2Usage, setB2Usage] = useState<B2UsageStats | null>(null);
   const [counts, setCounts] = useState({ totalUsers: 0, totalSongs: 0, totalArtists: 0, totalAlbums: 0 });
   const [statusMessage, setStatusMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null,
   );
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Song form state
@@ -164,16 +173,16 @@ export function AdminDashboard() {
     try {
       const idToken = await user.getIdToken();
       const [statusResult, usageResult, countsResult] = await Promise.allSettled([
-        fetch('/api/r2/status', { headers: { Authorization: `Bearer ${idToken}` } }),
-        fetch('/api/r2/usage', { headers: { Authorization: `Bearer ${idToken}` } }),
+        fetch('/api/b2/status', { headers: { Authorization: `Bearer ${idToken}` } }),
+        fetch('/api/b2/usage', { headers: { Authorization: `Bearer ${idToken}` } }),
         fetchAdminAnalyticsCounts(),
       ]);
 
       if (statusResult.status === 'fulfilled' && statusResult.value.ok) {
-        setR2Status((await statusResult.value.json()) as R2Status);
+        setB2Status((await statusResult.value.json()) as B2Status);
       }
       if (usageResult.status === 'fulfilled' && usageResult.value.ok) {
-        setR2Usage((await usageResult.value.json()) as R2UsageStats);
+        setB2Usage((await usageResult.value.json()) as B2UsageStats);
       }
       if (countsResult.status === 'fulfilled') {
         setCounts(countsResult.value);
@@ -217,32 +226,181 @@ export function AdminDashboard() {
     );
   }
 
-  const uploadToR2 = async (
+  const uploadWithXhrPut = (
+    url: string,
     file: File,
-    kind: 'audio' | 'artwork' | 'artist',
-  ): Promise<{ key: string; url: string; sizeBytes: number; mimeType: string }> => {
-    const idToken = await user.getIdToken();
-    const formData = new FormData();
-    formData.append('kind', kind);
-    formData.append('file', file);
-
-    const res = await fetch('/api/r2/upload', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${idToken}` },
-      body: formData,
+    contentType: string,
+    label: string,
+  ): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', url, true);
+      xhr.setRequestHeader('Content-Type', contentType);
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          const percent = Math.min(100, Math.round((event.loaded / event.total) * 100));
+          setUploadProgress({
+            label,
+            percent,
+            loadedBytes: event.loaded,
+            totalBytes: event.total,
+          });
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          setUploadProgress({
+            label,
+            percent: 100,
+            loadedBytes: file.size,
+            totalBytes: file.size,
+          });
+          resolve();
+        } else {
+          reject(
+            new Error(
+              `Backblaze B2 rejected direct upload (HTTP ${xhr.status}). Check B2 bucket CORS and credentials.`,
+            ),
+          );
+        }
+      };
+      xhr.onerror = () => {
+        reject(new Error('B2_CORS_OR_NETWORK'));
+      };
+      xhr.send(file);
     });
-    const body = await res.json();
-    if (!res.ok) {
-      throw new Error(body?.error || 'Upload to Cloudflare R2 failed.');
+
+  const uploadViaServerStream = (
+    file: File,
+    kind: MediaKind,
+    idToken: string,
+    label: string,
+  ): Promise<{ key: string; url: string; sizeBytes: number; mimeType: string }> =>
+    new Promise((resolve, reject) => {
+      const formData = new FormData();
+      formData.append('kind', kind);
+      formData.append('file', file);
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/api/b2/upload?kind=${encodeURIComponent(kind)}`, true);
+      xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          const percent = Math.min(100, Math.round((event.loaded / event.total) * 100));
+          setUploadProgress({
+            label,
+            percent,
+            loadedBytes: event.loaded,
+            totalBytes: event.total,
+          });
+        }
+      };
+      xhr.onload = () => {
+        let body: { key?: string; url?: string; sizeBytes?: number; mimeType?: string; error?: string } = {};
+        try {
+          body = JSON.parse(xhr.responseText || '{}');
+        } catch {
+          // ignore
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && body.key && body.url) {
+          resolve({
+            key: body.key,
+            url: body.url,
+            sizeBytes: body.sizeBytes || file.size,
+            mimeType: body.mimeType || file.type,
+          });
+        } else {
+          reject(new Error(body.error || `Upload to Backblaze B2 failed (HTTP ${xhr.status}).`));
+        }
+      };
+      xhr.onerror = () => {
+        reject(new Error('Network error while uploading to Backblaze B2.'));
+      };
+      xhr.send(formData);
+    });
+
+  const uploadToB2 = async (
+    file: File,
+    kind: MediaKind,
+    label: string,
+  ): Promise<{ key: string; url: string; sizeBytes: number; mimeType: string }> => {
+    const validation = validateMediaUpload({
+      kind,
+      fileName: file.name,
+      mimeType: file.type,
+      fileSizeBytes: file.size,
+    });
+    if (!validation.ok) {
+      throw new Error(validation.error);
     }
-    return body;
+
+    const idToken = await user.getIdToken();
+    setUploadProgress({
+      label,
+      percent: 0,
+      loadedBytes: 0,
+      totalBytes: file.size,
+    });
+
+    try {
+      const presignRes = await fetch('/api/b2/presign-upload', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind,
+          fileName: file.name,
+          contentType: validation.mimeType,
+          fileSizeBytes: file.size,
+        }),
+      });
+      const presignBody = (await presignRes.json()) as {
+        uploadUrl?: string;
+        key?: string;
+        url?: string;
+        mimeType?: string;
+        error?: string;
+      };
+      if (!presignRes.ok || !presignBody.uploadUrl || !presignBody.key || !presignBody.url) {
+        throw new Error(presignBody.error || 'Failed to prepare Backblaze B2 upload.');
+      }
+
+      try {
+        await uploadWithXhrPut(
+          presignBody.uploadUrl,
+          file,
+          presignBody.mimeType || validation.mimeType,
+          label,
+        );
+        return {
+          key: presignBody.key,
+          url: presignBody.url,
+          sizeBytes: file.size,
+          mimeType: presignBody.mimeType || validation.mimeType,
+        };
+      } catch (putErr) {
+        if (putErr instanceof Error && putErr.message === 'B2_CORS_OR_NETWORK') {
+          if (file.size <= 4 * 1024 * 1024) {
+            return await uploadViaServerStream(file, kind, idToken, label);
+          }
+          throw new Error(
+            'Direct upload to Backblaze B2 was blocked (likely bucket CORS). Add a CORS rule on your B2 bucket allowing PUT and GET from this origin.',
+          );
+        }
+        throw putErr;
+      }
+    } finally {
+      setUploadProgress(null);
+    }
   };
 
-  const deleteFromR2 = async (key?: string) => {
-    if (!key) return;
+  const deleteFromB2 = async (key?: string): Promise<boolean> => {
+    if (!key) return false;
     try {
       const idToken = await user.getIdToken();
-      await fetch('/api/r2/object', {
+      const res = await fetch('/api/b2/object', {
         method: 'DELETE',
         headers: {
           Authorization: `Bearer ${idToken}`,
@@ -250,8 +408,9 @@ export function AdminDashboard() {
         },
         body: JSON.stringify({ key }),
       });
+      return res.ok;
     } catch {
-      // ignore cleanup failures when R2 is unconfigured
+      return false;
     }
   };
 
@@ -273,12 +432,19 @@ export function AdminDashboard() {
     setBusy(true);
     setStatusMessage(null);
     try {
+      const previousImageKey = artistImageKey;
       let imageUrl = artistImageUrl.trim();
       let imageKey = artistImageKey;
+      let uploadedNewImage = false;
       if (artistImageFile) {
-        const uploaded = await uploadToR2(artistImageFile, 'artist');
+        const uploaded = await uploadToB2(
+          artistImageFile,
+          'artist',
+          `Uploading portrait (${artistImageFile.name})`,
+        );
         imageUrl = uploaded.url;
         imageKey = uploaded.key;
+        uploadedNewImage = true;
       }
 
       const id = editingArtistId || `${sanitizeId(artistName)}-${Date.now().toString(36)}`;
@@ -290,14 +456,18 @@ export function AdminDashboard() {
           name: artistName.trim(),
           ...(artistBio.trim() ? { bio: artistBio.trim() } : {}),
           ...(artistGenre.trim() ? { genre: artistGenre.trim() } : {}),
-          ...(imageUrl ? { imageUrl } : {}),
-          ...(imageKey ? { imageKey } : {}),
+          imageUrl,
+          imageKey,
           featured: artistFeatured,
           followersCount: existingArtist?.followersCount ?? 0,
           createdBy: existingArtist?.createdBy || user.uid,
         },
         !editingArtistId,
       );
+
+      if (uploadedNewImage && previousImageKey && previousImageKey !== imageKey) {
+        await deleteFromB2(previousImageKey);
+      }
 
       resetArtistForm();
       await refreshCatalog();
@@ -329,7 +499,7 @@ export function AdminDashboard() {
     setBusy(true);
     try {
       await deleteArtistDoc(artist.id);
-      if (artist.imageKey) await deleteFromR2(artist.imageKey);
+      if (artist.imageKey) await deleteFromB2(artist.imageKey);
       await refreshCatalog();
       await loadAdminMetrics();
       setStatusMessage({ type: 'ok', text: `Deleted artist "${artist.name}".` });
@@ -367,12 +537,19 @@ export function AdminDashboard() {
     setBusy(true);
     setStatusMessage(null);
     try {
+      const previousCoverKey = albumCoverKey;
       let coverUrl = albumCoverUrl.trim();
       let coverKey = albumCoverKey;
+      let uploadedNewCover = false;
       if (albumCoverFile) {
-        const uploaded = await uploadToR2(albumCoverFile, 'artwork');
+        const uploaded = await uploadToB2(
+          albumCoverFile,
+          'artwork',
+          `Uploading album artwork (${albumCoverFile.name})`,
+        );
         coverUrl = uploaded.url;
         coverKey = uploaded.key;
+        uploadedNewCover = true;
       }
 
       const id = editingAlbumId || `${sanitizeId(albumTitle)}-${Date.now().toString(36)}`;
@@ -387,8 +564,8 @@ export function AdminDashboard() {
           releaseType: albumType,
           ...(albumReleaseDate.trim() ? { releaseDate: albumReleaseDate.trim() } : {}),
           ...(albumGenre.trim() ? { genre: albumGenre.trim() } : {}),
-          ...(coverUrl ? { coverUrl } : {}),
-          ...(coverKey ? { coverKey } : {}),
+          coverUrl,
+          coverKey,
           featured: albumFeatured,
           totalDuration: existingAlbum?.totalDuration ?? 0,
           trackCount: existingAlbum?.trackCount ?? 0,
@@ -396,6 +573,10 @@ export function AdminDashboard() {
         },
         !editingAlbumId,
       );
+
+      if (uploadedNewCover && previousCoverKey && previousCoverKey !== coverKey) {
+        await deleteFromB2(previousCoverKey);
+      }
 
       resetAlbumForm();
       await refreshCatalog();
@@ -429,7 +610,7 @@ export function AdminDashboard() {
     setBusy(true);
     try {
       await deleteAlbumDoc(album.id);
-      if (album.coverKey) await deleteFromR2(album.coverKey);
+      if (album.coverKey) await deleteFromB2(album.coverKey);
       await refreshCatalog();
       await loadAdminMetrics();
       setStatusMessage({ type: 'ok', text: `Deleted album "${album.title}".` });
@@ -474,7 +655,7 @@ export function AdminDashboard() {
       return;
     }
     if (!editingSongId && !audioFile) {
-      setStatusMessage({ type: 'err', text: 'Select an audio file to upload to Cloudflare R2.' });
+      setStatusMessage({ type: 'err', text: 'Select an audio file to upload to Backblaze B2.' });
       return;
     }
 
@@ -482,30 +663,45 @@ export function AdminDashboard() {
     setStatusMessage(null);
 
     try {
+      const previousAudioKey = songAudioKey;
+      const previousCoverKey = songCoverKey;
+      const album = albums.find((a) => a.id === songAlbumId);
+
       let audioKey = songAudioKey;
       let audioUrl = songAudioUrl;
       let fileSizeBytes = songFileSize;
       let mimeType = songMimeType;
       let durationNum = Number(songDuration) || 0;
+      let uploadedNewAudio = false;
 
       if (audioFile) {
         if (durationNum <= 0) {
           durationNum = await detectAudioDuration(audioFile);
         }
-        const uploadedAudio = await uploadToR2(audioFile, 'audio');
+        const uploadedAudio = await uploadToB2(
+          audioFile,
+          'audio',
+          `Uploading audio (${audioFile.name})`,
+        );
         audioKey = uploadedAudio.key;
         audioUrl = uploadedAudio.url;
         fileSizeBytes = uploadedAudio.sizeBytes;
         mimeType = uploadedAudio.mimeType;
+        uploadedNewAudio = true;
       }
 
-      const album = albums.find((a) => a.id === songAlbumId);
       let coverUrl = songCoverUrl.trim() || album?.coverUrl || '';
       let coverKey = songCoverKey || album?.coverKey || '';
+      let uploadedNewCover = false;
       if (songCoverFile) {
-        const uploadedCover = await uploadToR2(songCoverFile, 'artwork');
+        const uploadedCover = await uploadToB2(
+          songCoverFile,
+          'artwork',
+          `Uploading cover (${songCoverFile.name})`,
+        );
         coverUrl = uploadedCover.url;
         coverKey = uploadedCover.key;
+        uploadedNewCover = true;
       }
 
       const id = editingSongId || `${sanitizeId(songTitle)}-${Date.now().toString(36)}`;
@@ -521,8 +717,8 @@ export function AdminDashboard() {
           duration: Math.max(0, durationNum),
           audioKey,
           ...(audioUrl ? { audioUrl } : {}),
-          ...(coverUrl ? { coverUrl } : {}),
-          ...(coverKey ? { coverKey } : {}),
+          coverUrl,
+          coverKey,
           ...(songGenre.trim() ? { genre: songGenre.trim() } : {}),
           ...(songReleaseDate.trim() ? { releaseDate: songReleaseDate.trim() } : {}),
           trackNumber: Math.max(0, Number(songTrackNumber) || 1),
@@ -536,6 +732,18 @@ export function AdminDashboard() {
         },
         !editingSongId,
       );
+
+      if (uploadedNewAudio && previousAudioKey && previousAudioKey !== audioKey) {
+        await deleteFromB2(previousAudioKey);
+      }
+      if (
+        uploadedNewCover &&
+        previousCoverKey &&
+        previousCoverKey !== coverKey &&
+        previousCoverKey !== album?.coverKey
+      ) {
+        await deleteFromB2(previousCoverKey);
+      }
 
       resetSongForm();
       await refreshCatalog();
@@ -578,7 +786,11 @@ export function AdminDashboard() {
     setBusy(true);
     try {
       await deleteSongDoc(song.id);
-      if (song.audioKey) await deleteFromR2(song.audioKey);
+      if (song.audioKey) await deleteFromB2(song.audioKey);
+      const parentAlbum = albums.find((a) => a.id === song.albumId);
+      if (song.coverKey && song.coverKey !== parentAlbum?.coverKey) {
+        await deleteFromB2(song.coverKey);
+      }
       await refreshCatalog();
       await loadAdminMetrics();
       setStatusMessage({ type: 'ok', text: `Deleted "${song.title}".` });
@@ -586,6 +798,61 @@ export function AdminDashboard() {
       setStatusMessage({
         type: 'err',
         text: err instanceof Error ? err.message : 'Failed to delete song.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteUploadedFile = async (target: 'song-cover' | 'artist-image' | 'album-cover') => {
+    setBusy(true);
+    setStatusMessage(null);
+    try {
+      if (target === 'song-cover' && editingSongId && songCoverKey) {
+        const currentSong = songs.find((s) => s.id === editingSongId);
+        const parentAlbum = albums.find((a) => a.id === songAlbumId);
+        if (songCoverKey !== parentAlbum?.coverKey) {
+          await deleteFromB2(songCoverKey);
+        }
+        if (currentSong) {
+          await upsertSongDoc(
+            {
+              ...currentSong,
+              coverUrl: parentAlbum?.coverUrl || '',
+              coverKey: parentAlbum?.coverKey || '',
+            },
+            false,
+          );
+        }
+        setSongCoverKey(parentAlbum?.coverKey || '');
+        setSongCoverUrl(parentAlbum?.coverUrl || '');
+        setSongCoverFile(null);
+      } else if (target === 'artist-image' && editingArtistId && artistImageKey) {
+        const currentArtist = artists.find((a) => a.id === editingArtistId);
+        await deleteFromB2(artistImageKey);
+        if (currentArtist) {
+          await upsertArtistDoc({ ...currentArtist, imageUrl: '', imageKey: '' }, false);
+        }
+        setArtistImageKey('');
+        setArtistImageUrl('');
+        setArtistImageFile(null);
+      } else if (target === 'album-cover' && editingAlbumId && albumCoverKey) {
+        const currentAlbum = albums.find((a) => a.id === editingAlbumId);
+        await deleteFromB2(albumCoverKey);
+        if (currentAlbum) {
+          await upsertAlbumDoc({ ...currentAlbum, coverUrl: '', coverKey: '' }, false);
+        }
+        setAlbumCoverKey('');
+        setAlbumCoverUrl('');
+        setAlbumCoverFile(null);
+      }
+      await refreshCatalog();
+      await loadAdminMetrics();
+      setStatusMessage({ type: 'ok', text: 'Uploaded artwork removed from Backblaze B2.' });
+    } catch (err) {
+      setStatusMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to remove uploaded file.',
       });
     } finally {
       setBusy(false);
@@ -806,48 +1073,50 @@ export function AdminDashboard() {
             />
             <MetricCard
               icon={<HardDrive className="w-4 h-4 text-[#a1a1aa]" />}
-              label="R2 Storage Used"
-              value={r2Usage?.configured ? formatBytes(r2Usage.totalBytes) : 'Not Linked'}
+              label="B2 Storage Used"
+              value={b2Usage?.configured ? formatBytes(b2Usage.totalBytes) : 'Not Linked'}
               sub={
-                r2Usage?.configured
-                  ? `${r2Usage.totalObjects} objects (${r2Usage.audioObjects} audio)`
-                  : 'Configure R2 secrets'
+                b2Usage?.configured
+                  ? `${b2Usage.totalObjects} objects (${b2Usage.audioObjects} audio)`
+                  : 'Configure B2 secrets'
               }
             />
           </div>
 
-          {/* Cloudflare R2 Status Card */}
+          {/* Backblaze B2 Status Card */}
           <div className="rounded-2xl bg-[#111115] border border-white/[0.08] p-6 space-y-3">
             <div className="flex items-center justify-between gap-4">
               <div className="flex items-center gap-2.5">
                 <Database className="w-4 h-4 text-[#d4d4d8]" />
                 <h2 className="text-base font-semibold text-[#f5f5f7]">
-                  Cloudflare R2 & Firebase Integration
+                  Backblaze B2 & Firebase Integration
                 </h2>
               </div>
               <span
                 className={`text-xs font-medium ${
-                  r2Status?.configured ? 'text-emerald-400' : 'text-amber-300'
+                  b2Status?.configured ? 'text-emerald-400' : 'text-amber-300'
                 }`}
               >
-                {r2Status?.configured ? `Connected (${r2Status.bucketName})` : 'Setup Required'}
+                {b2Status?.configured ? `Connected (${b2Status.bucketName})` : 'Setup Required'}
               </span>
             </div>
 
-            {r2Status && !r2Status.configured ? (
+            {b2Status && !b2Status.configured ? (
               <div className="text-xs text-[#a1a1aa] space-y-2">
                 <p>
-                  Audio uploads and HTTP Range streaming require Cloudflare R2 credentials in
-                  server environment secrets (never exposed to frontend):
+                  Private audio uploads and HTTP Range streaming require Backblaze B2 credentials
+                  in server environment variables (never exposed to frontend):
                 </p>
                 <div className="font-mono-nums text-[#e4e4e7] bg-[#08080a] p-3 rounded-xl border border-white/[0.07]">
-                  Missing: {r2Status.missingVars.join(', ')} (optional: R2_PUBLIC_URL)
+                  Missing: {b2Status.missingVars.join(', ')}
                 </div>
               </div>
             ) : (
               <p className="text-xs text-[#9898a2]">
-                R2 storage is active with server-side upload signing and HTTP Range audio streaming
-                at <span className="font-mono-nums text-[#d4d4d8]">/api/stream/*</span>.
+                Backblaze B2 private storage active
+                {b2Status?.region ? ` (${b2Status.region})` : ''} with short-lived presigned URLs
+                and HTTP Range streaming at{' '}
+                <span className="font-mono-nums text-[#d4d4d8]">/api/stream/*</span>.
               </p>
             )}
           </div>
@@ -1011,33 +1280,88 @@ export function AdminDashboard() {
 
               <div>
                 <label className="block text-xs text-[#9898a2] mb-1">
-                  Audio File (R2) {editingSongId ? '(optional replacement)' : '*'}
+                  Audio File (Backblaze B2) {editingSongId ? '(optional replacement)' : '*'}
                 </label>
                 <input
                   type="file"
-                  accept="audio/*"
+                  accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg,.aac"
                   onChange={async (e) => {
                     const f = e.target.files?.[0] || null;
-                    setAudioFile(f);
                     if (f) {
+                      const check = validateMediaUpload({
+                        kind: 'audio',
+                        fileName: f.name,
+                        mimeType: f.type,
+                        fileSizeBytes: f.size,
+                      });
+                      if (!check.ok) {
+                        setStatusMessage({ type: 'err', text: check.error });
+                        e.target.value = '';
+                        setAudioFile(null);
+                        return;
+                      }
                       const d = await detectAudioDuration(f);
                       if (d > 0) setSongDuration(String(d));
                     }
+                    setAudioFile(f);
                   }}
                   className="w-full text-xs text-[#d4d4d8] file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-white/10 file:text-xs file:font-medium file:text-white"
                 />
+                {audioFile ? (
+                  <div className="mt-1.5 text-[11px] text-[#a1a1aa] truncate">
+                    Selected: {audioFile.name} ({formatBytes(audioFile.size)})
+                  </div>
+                ) : editingSongId && songAudioKey ? (
+                  <div className="mt-1.5 text-[11px] font-mono-nums text-[#71717a] truncate">
+                    Stored B2 key: {songAudioKey}
+                  </div>
+                ) : null}
               </div>
 
               <div>
-                <label className="block text-xs text-[#9898a2] mb-1">
-                  Cover Artwork File (R2) or URL
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs text-[#9898a2]">
+                    Cover Artwork (Backblaze B2) or URL
+                  </label>
+                  {editingSongId && songCoverKey && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteUploadedFile('song-cover')}
+                      className="text-[11px] text-[#a1a1aa] hover:text-red-300"
+                    >
+                      Remove Stored Artwork
+                    </button>
+                  )}
+                </div>
                 <input
                   type="file"
                   accept="image/*"
-                  onChange={(e) => setSongCoverFile(e.target.files?.[0] || null)}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    if (f) {
+                      const check = validateMediaUpload({
+                        kind: 'artwork',
+                        fileName: f.name,
+                        mimeType: f.type,
+                        fileSizeBytes: f.size,
+                      });
+                      if (!check.ok) {
+                        setStatusMessage({ type: 'err', text: check.error });
+                        e.target.value = '';
+                        setSongCoverFile(null);
+                        return;
+                      }
+                    }
+                    setSongCoverFile(f);
+                  }}
                   className="w-full text-xs text-[#d4d4d8] mb-2 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-white/10 file:text-xs file:font-medium file:text-white"
                 />
+                {songCoverFile && (
+                  <div className="mb-2 text-[11px] text-[#a1a1aa] truncate">
+                    Selected cover: {songCoverFile.name} ({formatBytes(songCoverFile.size)})
+                  </div>
+                )}
                 <input
                   type="url"
                   value={songCoverUrl}
@@ -1080,13 +1404,21 @@ export function AdminDashboard() {
               </div>
             </div>
 
+            {uploadProgress && <UploadProgressBar progress={uploadProgress} />}
+
             <button
               type="submit"
               disabled={busy || artists.length === 0}
               className="w-full py-2.5 rounded-xl bg-[#f5f5f7] text-[#08080a] text-sm font-semibold hover:bg-white disabled:opacity-50 flex items-center justify-center gap-2"
             >
               <Upload className="w-4 h-4" />
-              {busy ? 'Uploading...' : editingSongId ? 'Save Changes' : 'Upload & Publish'}
+              {busy
+                ? uploadProgress
+                  ? `Uploading ${uploadProgress.percent}%...`
+                  : 'Saving...'
+                : editingSongId
+                  ? 'Save Changes'
+                  : 'Upload & Publish'}
             </button>
           </form>
 
@@ -1194,11 +1526,42 @@ export function AdminDashboard() {
                 className="w-full p-3 rounded-xl bg-[#08080a] border border-white/10 text-sm text-[#f5f5f7]"
               />
               <div>
-                <label className="block text-xs text-[#9898a2] mb-1">Portrait Upload (R2)</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs text-[#9898a2]">
+                    Portrait Upload (Backblaze B2)
+                  </label>
+                  {editingArtistId && artistImageKey && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteUploadedFile('artist-image')}
+                      className="text-[11px] text-[#a1a1aa] hover:text-red-300"
+                    >
+                      Remove Stored Portrait
+                    </button>
+                  )}
+                </div>
                 <input
                   type="file"
                   accept="image/*"
-                  onChange={(e) => setArtistImageFile(e.target.files?.[0] || null)}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    if (f) {
+                      const check = validateMediaUpload({
+                        kind: 'artist',
+                        fileName: f.name,
+                        mimeType: f.type,
+                        fileSizeBytes: f.size,
+                      });
+                      if (!check.ok) {
+                        setStatusMessage({ type: 'err', text: check.error });
+                        e.target.value = '';
+                        setArtistImageFile(null);
+                        return;
+                      }
+                    }
+                    setArtistImageFile(f);
+                  }}
                   className="w-full text-xs text-[#d4d4d8] mb-2 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-white/10 file:text-xs file:text-white"
                 />
                 <input
@@ -1219,12 +1582,20 @@ export function AdminDashboard() {
               </label>
             </div>
 
+            {uploadProgress && <UploadProgressBar progress={uploadProgress} />}
+
             <button
               type="submit"
               disabled={busy}
               className="w-full py-2.5 rounded-xl bg-[#f5f5f7] text-[#08080a] text-sm font-semibold hover:bg-white disabled:opacity-50"
             >
-              {busy ? 'Saving...' : editingArtistId ? 'Update Artist' : 'Add Artist'}
+              {busy
+                ? uploadProgress
+                  ? `Uploading ${uploadProgress.percent}%...`
+                  : 'Saving...'
+                : editingArtistId
+                  ? 'Update Artist'
+                  : 'Add Artist'}
             </button>
           </form>
 
@@ -1349,11 +1720,42 @@ export function AdminDashboard() {
                 className="w-full h-10 px-3 rounded-xl bg-[#08080a] border border-white/10 text-sm text-[#f5f5f7]"
               />
               <div>
-                <label className="block text-xs text-[#9898a2] mb-1">Album Artwork (R2)</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs text-[#9898a2]">
+                    Album Artwork (Backblaze B2)
+                  </label>
+                  {editingAlbumId && albumCoverKey && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteUploadedFile('album-cover')}
+                      className="text-[11px] text-[#a1a1aa] hover:text-red-300"
+                    >
+                      Remove Stored Artwork
+                    </button>
+                  )}
+                </div>
                 <input
                   type="file"
                   accept="image/*"
-                  onChange={(e) => setAlbumCoverFile(e.target.files?.[0] || null)}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    if (f) {
+                      const check = validateMediaUpload({
+                        kind: 'artwork',
+                        fileName: f.name,
+                        mimeType: f.type,
+                        fileSizeBytes: f.size,
+                      });
+                      if (!check.ok) {
+                        setStatusMessage({ type: 'err', text: check.error });
+                        e.target.value = '';
+                        setAlbumCoverFile(null);
+                        return;
+                      }
+                    }
+                    setAlbumCoverFile(f);
+                  }}
                   className="w-full text-xs text-[#d4d4d8] mb-2 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-white/10 file:text-xs file:text-white"
                 />
                 <input
@@ -1374,12 +1776,20 @@ export function AdminDashboard() {
               </label>
             </div>
 
+            {uploadProgress && <UploadProgressBar progress={uploadProgress} />}
+
             <button
               type="submit"
               disabled={busy || artists.length === 0}
               className="w-full py-2.5 rounded-xl bg-[#f5f5f7] text-[#08080a] text-sm font-semibold hover:bg-white disabled:opacity-50"
             >
-              {busy ? 'Saving...' : editingAlbumId ? 'Update Album' : 'Add Album'}
+              {busy
+                ? uploadProgress
+                  ? `Uploading ${uploadProgress.percent}%...`
+                  : 'Saving...'
+                : editingAlbumId
+                  ? 'Update Album'
+                  : 'Add Album'}
             </button>
           </form>
 
@@ -1701,6 +2111,26 @@ export function AdminDashboard() {
           </button>
         </form>
       )}
+    </div>
+  );
+}
+
+function UploadProgressBar({ progress }: { progress: UploadProgressState }) {
+  return (
+    <div className="rounded-xl bg-[#08080a] border border-white/10 p-3 space-y-2">
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="text-[#e4e4e7] truncate">{progress.label}</span>
+        <span className="font-mono-nums text-[#f5f5f7] shrink-0">{progress.percent}%</span>
+      </div>
+      <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+        <div
+          className="h-full bg-[#f5f5f7] transition-all duration-150"
+          style={{ width: `${progress.percent}%` }}
+        />
+      </div>
+      <div className="text-[11px] font-mono-nums text-[#9898a2]">
+        {formatBytes(progress.loadedBytes)} / {formatBytes(progress.totalBytes)}
+      </div>
     </div>
   );
 }

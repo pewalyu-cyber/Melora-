@@ -82,7 +82,7 @@
     },
     "Song": {
       "title": "Song",
-      "description": "Audio track stored in Cloudflare R2 with metadata indexed in Firestore.",
+      "description": "Audio track stored in Backblaze B2 with metadata indexed in Firestore.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -236,7 +236,7 @@
     },
     "/songs/{songId}": {
       "schema": { "$ref": "#/entities/Song" },
-      "description": "Catalog songs pointing to Cloudflare R2 audio keys."
+      "description": "Catalog songs pointing to Backblaze B2 audio keys."
     },
     "/playlists/{playlistId}": {
       "schema": { "$ref": "#/entities/Playlist" },

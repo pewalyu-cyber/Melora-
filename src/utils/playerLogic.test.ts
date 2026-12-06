@@ -136,3 +136,72 @@ test('formatters and search logic handle edge cases cleanly', () => {
   const recent = addRecentSearch(['ambient', 'jazz'], 'Ambient');
   assert.deepEqual(recent, ['Ambient', 'jazz']);
 });
+
+test('Backblaze B2 key, endpoint, MIME, and file-size validation work safely', async () => {
+  const {
+    extractB2KeyFromStreamUrl,
+    isValidB2Key,
+    MAX_AUDIO_BYTES,
+    MAX_IMAGE_BYTES,
+    normalizeB2Endpoint,
+    validateMediaUpload,
+  } = await import('./b2Validation');
+
+  assert.equal(isValidB2Key('melora/audio/123-track.mp3'), true);
+  assert.equal(isValidB2Key('melora/artwork/cover.webp'), true);
+  assert.equal(isValidB2Key('melora/artist/avatar.png'), true);
+  assert.equal(isValidB2Key('melora/audio/../../etc/passwd'), false);
+  assert.equal(isValidB2Key('other/audio/track.mp3'), false);
+
+  assert.equal(
+    normalizeB2Endpoint('s3.us-west-004.backblazeb2.com/'),
+    'https://s3.us-west-004.backblazeb2.com',
+  );
+  assert.equal(
+    normalizeB2Endpoint('https://s3.eu-central-003.backblazeb2.com/'),
+    'https://s3.eu-central-003.backblazeb2.com',
+  );
+
+  assert.equal(
+    extractB2KeyFromStreamUrl('/api/stream/melora/audio/123-song.mp3'),
+    'melora/audio/123-song.mp3',
+  );
+  assert.equal(extractB2KeyFromStreamUrl('https://example.com/song.mp3'), null);
+
+  assert.deepEqual(
+    validateMediaUpload({
+      kind: 'audio',
+      fileName: 'track.mp3',
+      mimeType: 'application/octet-stream',
+      fileSizeBytes: 5 * 1024 * 1024,
+    }),
+    { ok: true, mimeType: 'audio/mpeg' },
+  );
+  assert.equal(
+    validateMediaUpload({
+      kind: 'audio',
+      fileName: 'malware.exe',
+      mimeType: 'application/x-msdownload',
+      fileSizeBytes: 1024,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateMediaUpload({
+      kind: 'audio',
+      fileName: 'huge.mp3',
+      mimeType: 'audio/mpeg',
+      fileSizeBytes: MAX_AUDIO_BYTES + 1,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateMediaUpload({
+      kind: 'artwork',
+      fileName: 'cover.jpg',
+      mimeType: 'image/jpeg',
+      fileSizeBytes: MAX_IMAGE_BYTES + 1,
+    }).ok,
+    false,
+  );
+});

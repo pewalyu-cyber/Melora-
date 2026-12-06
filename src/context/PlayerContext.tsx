@@ -13,6 +13,7 @@ import {
   toggleShuffleState,
   type QueueState,
 } from '../utils/playerLogic';
+import { extractB2KeyFromStreamUrl } from '../utils/b2Validation';
 import { useCatalog } from './CatalogContext';
 
 export type PlayerDrawerPanel = 'none' | 'queue' | 'lyrics' | 'info';
@@ -180,28 +181,75 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const src = resolveSongStreamUrl(currentSong);
-    setAudioError(null);
-    setIsBuffering(true);
-    setCurrentTime(0);
-    setDuration(currentSong.duration || 0);
-    recordedSongRef.current = null;
+    const abortController = new AbortController();
+    let cancelled = false;
 
-    audio.src = src;
-    audio.load();
-    audio
-      .play()
-      .then(() => {
-        setIsPlaying(true);
-        setIsBuffering(false);
-      })
-      .catch((err) => {
-        setIsPlaying(false);
-        setIsBuffering(false);
-        if (err instanceof Error && err.name !== 'AbortError') {
-          setAudioError('Playback unavailable until audio file is reachable from storage.');
+    const startPlayback = async () => {
+      let src = resolveSongStreamUrl(currentSong);
+      const b2Key = extractB2KeyFromStreamUrl(currentSong.audioKey || currentSong.audioUrl);
+
+      setAudioError(null);
+      setIsBuffering(true);
+      setCurrentTime(0);
+      setDuration(currentSong.duration || 0);
+      recordedSongRef.current = null;
+
+      if (b2Key) {
+        try {
+          const res = await fetch(
+            `/api/b2/presign-read?key=${encodeURIComponent(b2Key)}`,
+            { signal: abortController.signal },
+          );
+          if (res.ok) {
+            const payload = (await res.json()) as { url?: string };
+            if (payload.url) {
+              src = payload.url;
+            }
+          } else if (res.status === 503) {
+            const payload = (await res.json().catch(() => null)) as { error?: string } | null;
+            throw new Error(payload?.error || 'Backblaze B2 storage is not configured.');
+          }
+        } catch (err) {
+          if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) {
+            return;
+          }
+          if (err instanceof Error && err.message.includes('Backblaze B2')) {
+            setIsPlaying(false);
+            setIsBuffering(false);
+            setAudioError(err.message);
+            return;
+          }
+          // Fall back to /api/stream/<key> if presign-read request failed transiently
         }
-      });
+      }
+
+      if (cancelled) return;
+
+      audio.src = src;
+      audio.load();
+      try {
+        await audio.play();
+        if (!cancelled) {
+          setIsPlaying(true);
+          setIsBuffering(false);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setIsPlaying(false);
+          setIsBuffering(false);
+          if (err instanceof Error && err.name !== 'AbortError') {
+            setAudioError('Playback unavailable until audio file is reachable from storage.');
+          }
+        }
+      }
+    };
+
+    void startPlayback();
+
+    return () => {
+      cancelled = true;
+      abortController.abort();
+    };
   }, [currentSong?.id]);
 
   useEffect(() => {
@@ -230,7 +278,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     const onError = () => {
       setIsBuffering(false);
       setIsPlaying(false);
-      setAudioError('Unable to stream this track. Verify Cloudflare R2 configuration.');
+      setAudioError('Unable to stream this track. Verify Backblaze B2 configuration.');
     };
 
     const onEnded = () => {
